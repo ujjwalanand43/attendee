@@ -1,5 +1,6 @@
 import logging
 import os
+import signal
 import subprocess
 import time
 
@@ -10,6 +11,8 @@ class ScreenAndAudioRecorder:
     def __init__(self, file_location, recording_dimensions, audio_only):
         self.file_location = file_location
         self.ffmpeg_proc = None
+        self.ffmpeg_log_file = None
+        self.ffmpeg_log_location = f"{file_location}.ffmpeg.log" if file_location else None
         # Screen will have buffer, we will crop to the recording dimensions
         self.screen_dimensions = (recording_dimensions[0] + 10, recording_dimensions[1] + 10)
         self.recording_dimensions = recording_dimensions
@@ -48,7 +51,8 @@ class ScreenAndAudioRecorder:
             ffmpeg_cmd = ["ffmpeg", "-y", "-thread_queue_size", "256", "-framerate", "30", "-video_size", f"{self.screen_dimensions[0]}x{self.screen_dimensions[1]}", "-f", "x11grab", "-draw_mouse", "0", "-probesize", "32", "-i", display_var, "-thread_queue_size", "4096", "-f", "alsa", "-i", "default", "-vf", f"crop={self.recording_dimensions[0]}:{self.recording_dimensions[1]}:10:10", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "30", "-c:a", "aac", "-strict", "experimental", "-b:a", "128k", self.file_location]
 
         logger.info(f"Starting FFmpeg command: {' '.join(ffmpeg_cmd)}")
-        self.ffmpeg_proc = subprocess.Popen(ffmpeg_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        self.ffmpeg_log_file = open(self.ffmpeg_log_location, "ab") if self.ffmpeg_log_location else subprocess.DEVNULL
+        self.ffmpeg_proc = subprocess.Popen(ffmpeg_cmd, stdout=self.ffmpeg_log_file, stderr=subprocess.STDOUT)
 
     # Pauses by muting the audio and showing a black xterm covering the entire screen
     def pause_recording(self):
@@ -127,10 +131,42 @@ class ScreenAndAudioRecorder:
     def stop_recording(self):
         if not self.ffmpeg_proc:
             return
-        self.ffmpeg_proc.terminate()
-        self.ffmpeg_proc.wait()
+        self.ffmpeg_proc.send_signal(signal.SIGINT)
+        try:
+            self.ffmpeg_proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            logger.warning("FFmpeg did not stop after SIGINT, terminating process")
+            self.ffmpeg_proc.terminate()
+            try:
+                self.ffmpeg_proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                logger.warning("FFmpeg did not terminate, killing process")
+                self.ffmpeg_proc.kill()
+                self.ffmpeg_proc.wait()
+
+        if self.ffmpeg_proc.returncode not in (0, 255):
+            logger.error(f"FFmpeg exited with return code {self.ffmpeg_proc.returncode}")
+            self.log_ffmpeg_tail()
+
         self.ffmpeg_proc = None
+        if self.ffmpeg_log_file and self.ffmpeg_log_file is not subprocess.DEVNULL:
+            self.ffmpeg_log_file.close()
+        self.ffmpeg_log_file = None
         logger.info(f"Stopped screen and audio recorder for display with dimensions {self.screen_dimensions} and file location {self.file_location}")
+
+    def log_ffmpeg_tail(self, max_bytes=4000):
+        if not self.ffmpeg_log_location or not os.path.exists(self.ffmpeg_log_location):
+            return
+
+        try:
+            with open(self.ffmpeg_log_location, "rb") as log_file:
+                log_file.seek(0, os.SEEK_END)
+                size = log_file.tell()
+                log_file.seek(max(0, size - max_bytes))
+                tail = log_file.read().decode("utf-8", errors="replace")
+                logger.error(f"FFmpeg log tail for {self.file_location}:\n{tail}")
+        except Exception as e:
+            logger.error(f"Failed to read FFmpeg log tail: {e}")
 
     def get_seekable_path(self, path):
         """
@@ -149,9 +185,13 @@ class ScreenAndAudioRecorder:
 
         # Check if input file exists
         if not os.path.exists(input_path):
-            logger.info(f"Input file does not exist at {input_path}, creating empty file")
-            with open(input_path, "wb"):
-                pass  # Create empty file
+            logger.error(f"Recording file does not exist at {input_path}; skipping empty placeholder creation")
+            self.log_ffmpeg_tail()
+            return
+
+        if os.path.getsize(input_path) == 0:
+            logger.error(f"Recording file is empty at {input_path}; it will not be treated as a valid recording")
+            self.log_ffmpeg_tail()
             return
 
         # if audio only, we don't need to make it seekable

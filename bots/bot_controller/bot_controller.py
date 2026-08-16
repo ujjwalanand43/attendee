@@ -674,14 +674,20 @@ class BotController:
         if self.get_recording_file_location():
             self.upload_recording_to_external_media_storage_if_enabled()
 
-            logger.info("Telling file uploader to upload recording file...")
-            file_uploader = self.get_file_uploader()
-            file_uploader.upload_file(self.get_recording_file_location())
-            file_uploader.wait_for_upload()
-            logger.info("File uploader finished uploading file")
-            file_uploader.delete_file(self.get_recording_file_location())
-            logger.info("File uploader deleted file from local filesystem")
-            self.recording_file_saved(file_uploader.filename)
+            recording_file_location = self.get_recording_file_location()
+            if not os.path.exists(recording_file_location):
+                logger.error(f"Recording file missing at {recording_file_location}; skipping upload")
+            elif os.path.getsize(recording_file_location) == 0:
+                logger.error(f"Recording file empty at {recording_file_location}; skipping upload")
+            else:
+                logger.info("Telling file uploader to upload recording file...")
+                file_uploader = self.get_file_uploader()
+                file_uploader.upload_file(recording_file_location)
+                file_uploader.wait_for_upload()
+                logger.info("File uploader finished uploading file")
+                file_uploader.delete_file(recording_file_location)
+                logger.info("File uploader deleted file from local filesystem")
+                self.recording_file_saved(file_uploader.filename)
 
         if self.bot_in_db.create_debug_recording():
             self.save_debug_recording()
