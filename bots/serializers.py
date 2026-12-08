@@ -18,6 +18,7 @@ from drf_spectacular.utils import (
 )
 from rest_framework import serializers
 
+from .transcription_privacy import approved_deepgram_callback, provider_approved, transcription_policy
 from .automatic_leave_configuration import AutomaticLeaveConfiguration
 from .bot_pod_creator.bot_pod_creator import fetch_bot_pod_spec
 from .models import (
@@ -1178,6 +1179,8 @@ class CreateAsyncTranscriptionSerializer(serializers.Serializer):
 
         if not value:
             raise serializers.ValidationError({"transcription_settings": "Please specify a transcription provider."})
+        if not provider_approved(transcription_provider_from_bot_creation_data({"transcription_settings": value})):
+            raise serializers.ValidationError({"transcription_settings": "Provider denied by deployment policy."})
 
         return value
 
@@ -1394,6 +1397,12 @@ class CreateBotSerializer(BotValidationMixin, serializers.Serializer):
             value["deepgram"]["language"] = "multi"
 
         initial_data_with_value = {**self.initial_data, "transcription_settings": value}
+        if not provider_approved(transcription_provider_from_bot_creation_data(initial_data_with_value)):
+            raise serializers.ValidationError({"transcription_settings": "Provider denied by deployment policy."})
+        if not approved_deepgram_callback(value.get("deepgram", {}).get("callback")):
+            raise serializers.ValidationError({"transcription_settings": "Deepgram callback denied by deployment policy."})
+        if transcription_policy()["mode"] == "restricted" and value.get("kyutai", {}).get("server_url"):
+            raise serializers.ValidationError({"transcription_settings": "Use the deployment-configured Kyutai endpoint."})
 
         if meeting_type == MeetingTypes.ZOOM and not use_zoom_web_adapter:
             if transcription_provider_from_bot_creation_data(initial_data_with_value) == TranscriptionProviders.CLOSED_CAPTION_FROM_PLATFORM:
@@ -1690,6 +1699,8 @@ class CreateBotSerializer(BotValidationMixin, serializers.Serializer):
 
     def validate(self, data):
         """Validate that no unexpected fields are provided."""
+        if transcription_policy()["mode"] != "saas" and any(data.get(field) for field in ("websocket_settings", "voice_agent_settings")):
+            raise serializers.ValidationError("Custom media connections are unavailable under the deployment policy.")
         # Get all the field names defined in this serializer
         expected_fields = set(self.fields.keys())
 

@@ -61,6 +61,7 @@ from .serializers import (
 )
 from .tasks import process_async_transcription
 from .throttling import ProjectPostThrottle
+from .transcription_privacy import transcription_policy
 from .utils import split_utterances_on_turn_taking
 
 TokenHeaderParameter = [
@@ -137,6 +138,15 @@ class NotFoundView(APIView):
 class BotCursorPagination(CursorPagination):
     ordering = "created_at"
     page_size = 25
+
+
+class TranscriptionPrivacyView(APIView):
+    authentication_classes = [ApiKeyAuthentication]
+
+    def get(self, request):
+        response = Response(transcription_policy())
+        response["Cache-Control"] = "no-store"
+        return response
 
 
 class BotListCreateView(GenericAPIView):

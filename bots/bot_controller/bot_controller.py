@@ -67,6 +67,8 @@ from bots.zoom_oauth_connections_utils import get_zoom_tokens_via_zoom_oauth_app
 from bots.zoom_rtms_adapter.rtms_gstreamer_pipeline import RTMSGstreamerPipeline
 
 from .audio_chunk_uploader import AudioChunkUploader
+from bots.transcription_privacy import transcription_policy
+
 from .audio_output_manager import AudioOutputManager
 from .azure_file_uploader import AzureFileUploader
 from .bot_resource_snapshot_taker import BotResourceSnapshotTaker
@@ -812,6 +814,8 @@ class BotController:
             return False
 
     def should_create_websocket_client_manager(self):
+        if transcription_policy()["mode"] != "saas":
+            return False
         return self.pipeline_configuration.websocket_stream_audio or self.pipeline_configuration.websocket_stream_per_participant_audio or self.pipeline_configuration.websocket_stream_per_participant_video
 
     def should_create_screen_and_audio_recorder(self):
@@ -941,7 +945,7 @@ class BotController:
         )
 
         self.webpage_streamer_manager = None
-        if self.bot_in_db.should_launch_webpage_streamer():
+        if transcription_policy()["mode"] == "saas" and self.bot_in_db.should_launch_webpage_streamer():
             self.webpage_streamer_manager = WebpageStreamerManager(
                 is_bot_ready_for_webpage_streamer_callback=self.adapter.is_bot_ready_for_webpage_streamer,
                 get_peer_connection_offer_callback=self.adapter.webpage_streamer_get_peer_connection_offer,
@@ -1139,7 +1143,7 @@ class BotController:
             BotChatMessageRequestManager.set_chat_message_request_sent(chat_message_request)
 
     def take_action_based_on_voice_agent_settings_in_db(self):
-        if self.bot_in_db.should_launch_webpage_streamer():
+        if transcription_policy()["mode"] == "saas" and self.bot_in_db.should_launch_webpage_streamer():
             self.webpage_streamer_manager.update(url=self.bot_in_db.voice_agent_url(), output_destination=self.bot_in_db.voice_agent_video_output_destination())
         else:
             logger.info("Bot should not launch webpage streamer, so not starting webpage streamer manager")
@@ -1383,7 +1387,7 @@ class BotController:
         # Create new utterance record
         recording_in_progress = self.get_recording_in_progress()
         if recording_in_progress is None:
-            logger.warning(f"Warning: No recording in progress found so cannot save closed caption utterance. Message: {message}")
+            logger.warning("No recording in progress for closed caption utterance")
             return
         source_uuid = f"{recording_in_progress.object_id}-{message['source_uuid_suffix']}"
         utterance, _ = Utterance.objects.update_or_create(
@@ -1550,12 +1554,12 @@ class BotController:
         GLib.idle_add(lambda: self.add_participant_event(event))
 
     def add_participant_event(self, event):
-        logger.info(f"Adding participant event: {event}")
+        logger.info("Adding participant event")
 
         participant = self.adapter.get_participant(event["participant_uuid"])
 
         if participant is None:
-            logger.warning(f"Warning: No participant found for participant event: {event}")
+            logger.warning("No participant found for participant event")
             return
 
         # Create participant record if it doesn't exist
@@ -1607,12 +1611,12 @@ class BotController:
         return
 
     def upsert_chat_message(self, chat_message):
-        logger.info(f"Upserting chat message: {chat_message}")
+        logger.debug("Upserting meeting chat message")
 
         participant = self.adapter.get_participant(chat_message["participant_uuid"])
 
         if participant is None:
-            logger.warning(f"Warning: No participant found for chat message: {chat_message}")
+            logger.warning("No participant found for chat message")
             return
 
         participant, _ = Participant.objects.get_or_create(
@@ -1628,7 +1632,7 @@ class BotController:
 
         recording_in_progress = self.get_recording_in_progress()
         if recording_in_progress is None:
-            logger.warning(f"Warning: No recording in progress found so cannot save chat message. Message: {chat_message}")
+            logger.warning("No recording in progress for chat message")
             return
 
         chat_message_in_db, _ = ChatMessage.objects.update_or_create(
@@ -1929,7 +1933,7 @@ class BotController:
                 },
             )
 
-            logger.info(f"Created bot event for #{self.bot_in_db.object_id} for UI element not found. Exception info: {message}")
+            logger.info("Created bot event for missing UI element")
 
             if screenshot_available:
                 # Create debug screenshot

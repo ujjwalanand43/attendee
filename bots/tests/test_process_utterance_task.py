@@ -662,8 +662,6 @@ class DeepgramProviderTest(TransactionTestCase):
             failure,
             {
                 "reason": TranscriptionFailureReasons.TRANSCRIPTION_REQUEST_FAILED,
-                "error_code": "SOME_OTHER",
-                "error_json": {"err_code": "SOME_OTHER"},
             },
         )
 
@@ -678,7 +676,7 @@ class DeepgramProviderTest(TransactionTestCase):
         self.assertEqual(transcription, {"transcript": "hello"})
 
         # DeepgramClientOptions should have been instantiated with the custom URL
-        fake.DeepgramClientOptions.assert_called_once_with(url="https://custom.deepgram-proxy.example.com")
+        fake.DeepgramClientOptions.assert_called_once_with(url="https://custom.deepgram-proxy.example.com", verbose=51)
         # DeepgramClient should have received the options object as second arg
         fake.DeepgramClient.assert_called_once_with("dg_key", fake.DeepgramClientOptions.return_value)
 
@@ -695,7 +693,7 @@ class DeepgramProviderTest(TransactionTestCase):
         self.assertEqual(transcription, {"transcript": "hello"})
 
         # DeepgramClientOptions should have been instantiated with the EU URL
-        fake.DeepgramClientOptions.assert_called_once_with(url="https://api.eu.deepgram.com")
+        fake.DeepgramClientOptions.assert_called_once_with(url="https://api.eu.deepgram.com", verbose=51)
         fake.DeepgramClient.assert_called_once_with("dg_key", fake.DeepgramClientOptions.return_value)
 
 

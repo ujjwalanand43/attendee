@@ -11,6 +11,8 @@ import requests
 
 from bots.models import Credentials, Recording, TranscriptionFailureReasons, TranscriptionProviders, TranscriptionSettings, Utterance
 
+from bots.transcription_privacy import provider_approved
+
 logger = logging.getLogger(__name__)
 
 
@@ -222,7 +224,7 @@ def split_transcription_by_utterance(
             if w["end"] > start:
                 # Check that word doesn't also overlap with next window (unexpected)
                 if next_start is not None and w["end"] > next_start:
-                    logger.warning(f"Word overlaps with subsequent window, skipping: {w}")
+                    logger.warning("Word overlaps with subsequent window")
                 else:
                     # Create a new word object with the start and end times adjusted to the current window
                     word_adjusted = dict(w)
@@ -243,6 +245,8 @@ def get_transcription_for_utterance_group(utterances):
         total_duration_ms = sum(utterance.duration_ms for utterance in utterances)
 
         transcription_provider = first_utterance.transcription_provider
+        if not provider_approved(transcription_provider):
+            return None, {"reason": TranscriptionFailureReasons.INTERNAL_ERROR}
 
         if transcription_provider == TranscriptionProviders.ASSEMBLY_AI:
             get_transcription_from_mp3_method = get_transcription_via_assemblyai_from_mp3
@@ -264,7 +268,7 @@ def get_transcription_for_utterance_group(utterances):
 
         return split_transcription_by_utterance(transcription, utterances), None
     except Exception as e:
-        return None, {"reason": TranscriptionFailureReasons.INTERNAL_ERROR, "error": str(e)}
+        return None, {"reason": TranscriptionFailureReasons.INTERNAL_ERROR}
 
 
 def get_transcription_via_assemblyai_from_mp3(
@@ -353,7 +357,7 @@ def get_transcription_via_assemblyai_from_mp3(
 
     transcript_id = response.json()["id"]
     polling_endpoint = f"{base_url}/transcript/{transcript_id}"
-    logger.info(f"AssemblyAI transcription polling endpoint: {polling_endpoint} for utterance {identifier}")
+    logger.info("Polling AssemblyAI transcription (utterance=%s)", identifier)
 
     # Poll the result_url until we get a completed transcription
     max_retries = int(os.getenv("TRANSCRIPTION_POLLING_TIMEOUT_SECONDS", 120))  # Maximum number of retries (2 minutes with 1s sleep)
@@ -376,7 +380,7 @@ def get_transcription_via_assemblyai_from_mp3(
             # Delete the transcript from AssemblyAI
             delete_response = requests.delete(polling_endpoint, headers=headers)
             if delete_response.status_code != 200:
-                logger.error(f"AssemblyAI delete failed with status code {delete_response.status_code}: {delete_response.text}")
+                logger.error("AssemblyAI delete failed (status=%s)", delete_response.status_code)
             else:
                 logger.info("AssemblyAI delete successful")
 
@@ -450,8 +454,6 @@ def get_transcription_via_deepgram_from_audio_data(
 
     from deepgram import (
         DeepgramApiError,
-        DeepgramClient,
-        DeepgramClientOptions,
         FileSource,
         PrerecordedOptions,
     )
@@ -464,6 +466,8 @@ def get_transcription_via_deepgram_from_audio_data(
     if not deepgram_credentials:
         return None, {"reason": TranscriptionFailureReasons.CREDENTIALS_NOT_FOUND}
 
+    if not provider_approved(TranscriptionProviders.DEEPGRAM):
+        return None, {"reason": TranscriptionFailureReasons.INTERNAL_ERROR}
     deepgram_model = transcription_settings.deepgram_model()
 
     if retrieve_pcm_data_callback is not None:
@@ -488,25 +492,17 @@ def get_transcription_via_deepgram_from_audio_data(
         **audio_options,
     )
 
-    addons = {}
-    if transcription_settings.deepgram_mip_opt_out():
-        addons["mip_opt_out"] = "true"
-
-    deepgram_base_url = transcription_settings.deepgram_base_url()
-    if deepgram_base_url:
-        logger.info(f"Using Deepgram base URL {deepgram_base_url} for transcription")
-        config = DeepgramClientOptions(url=deepgram_base_url)
-        deepgram = DeepgramClient(deepgram_credentials["api_key"], config)
-    else:
-        deepgram = DeepgramClient(deepgram_credentials["api_key"])
+    from bots.transcription_providers.deepgram.prerecorded import transcribe_file
 
     try:
-        response = deepgram.listen.rest.v("1").transcribe_file(payload, options, addons or None)
-    except DeepgramApiError as e:
-        original_error_json = json.loads(e.original_error)
-        if original_error_json.get("err_code") == "INVALID_AUTH":
-            return None, {"reason": TranscriptionFailureReasons.CREDENTIALS_INVALID}
-        return None, {"reason": TranscriptionFailureReasons.TRANSCRIPTION_REQUEST_FAILED, "error_code": original_error_json.get("err_code"), "error_json": original_error_json}
+        response = transcribe_file(deepgram_credentials["api_key"], payload, options, transcription_settings.deepgram_base_url())
+    except DeepgramApiError as error:
+        try:
+            auth_failed = json.loads(error.original_error).get("err_code") == "INVALID_AUTH"
+        except (ValueError, AttributeError, TypeError):
+            auth_failed = False
+        reason = TranscriptionFailureReasons.CREDENTIALS_INVALID if auth_failed else TranscriptionFailureReasons.TRANSCRIPTION_REQUEST_FAILED
+        return None, {"reason": reason}
 
     logger.info(f"Deepgram transcription complete for {identifier} with model {deepgram_model}")
     alternatives = response.results.channels[0].alternatives

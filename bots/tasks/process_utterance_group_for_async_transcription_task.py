@@ -51,7 +51,7 @@ def process_utterance_group_for_async_transcription(self, utterance_ids):
                 for utterance in utterances:
                     utterance.failure_data = failure_data
                     utterance.save()
-                logger.info(f"Transcription failed for utterances {utterance_ids}, failure data: {failure_data}")
+                logger.warning("Grouped transcription failed (reason=%s)", failure_data.get("reason"))
                 return
 
         # Loop through the utterances and write the transcription to the utterance

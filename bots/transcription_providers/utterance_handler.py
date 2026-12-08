@@ -130,7 +130,7 @@ class DefaultUtteranceHandler(UtteranceHandler):
             )
 
         except Exception as e:
-            logger.error(f"Error in utterance handler: {e}")
+            logger.error("Error saving streaming utterance")
             import traceback
 
             logger.error(traceback.format_exc())
@@ -145,11 +145,7 @@ class LoggingUtteranceHandler(UtteranceHandler):
 
     def handle_utterance(self, speaker_id: int, transcript_text: str, metadata: Optional[Dict[str, Any]] = None, duration_ms: int = 0):
         """Log the utterance."""
-        logger.info(f"📝 Utterance from speaker {speaker_id}: {transcript_text}")
-        if metadata:
-            logger.debug(f"   Metadata: {metadata}")
-        if duration_ms:
-            logger.debug(f"   Duration: {duration_ms}ms")
+        logger.debug("Streaming utterance handled (duration_ms=%s)", duration_ms)
 
 
 class CompositeUtteranceHandler(UtteranceHandler):
@@ -183,7 +179,7 @@ class CompositeUtteranceHandler(UtteranceHandler):
                 handler.handle_utterance(speaker_id, transcript_text, metadata, duration_ms)
             except Exception as e:
                 # Log but continue to next handler
-                logger.error(f"Error in {handler.__class__.__name__}: {e}", exc_info=True)
+                logger.error("Streaming utterance handler failed (handler=%s)", handler.__class__.__name__)
 
 
 class NoOpUtteranceHandler(UtteranceHandler):

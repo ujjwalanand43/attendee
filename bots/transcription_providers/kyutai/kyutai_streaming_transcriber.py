@@ -47,7 +47,7 @@ def _ensure_callback_consumer_started():
                         # Execute callback - this writes to DB
                         callback_func()
                     except Exception as e:
-                        logger.error(f"Error executing callback: {e}", exc_info=True)
+                        logger.error("Error executing callback")
                     finally:
                         _callback_queue.task_done()
 
@@ -259,7 +259,7 @@ class KyutaiStreamingTranscriber:
 
             try:
                 attempt += 1
-                logger.info(f"[{self._participant_name}] Attempting to connect to Kyutai server (attempt {attempt}, elapsed: {elapsed_time:.1f}s)")
+                logger.info(f"Attempting to connect to Kyutai server (attempt {attempt}, elapsed: {elapsed_time:.1f}s)")
 
                 # Add authentication header if API key is provided
                 additional_headers = {}
@@ -280,7 +280,7 @@ class KyutaiStreamingTranscriber:
                     # Create send queue in the event loop
                     self._send_queue = asyncio.Queue()
 
-                    logger.info(f"✅ [{self._participant_name}] Successfully connected to Kyutai server after {attempt} attempt(s)")
+                    logger.info(f"✅ Successfully connected to Kyutai server after {attempt} attempt(s)")
 
                     # Start both receiver and sender tasks
                     self._receiver_task = asyncio.create_task(self._receiver_loop())
@@ -291,18 +291,18 @@ class KyutaiStreamingTranscriber:
 
                 # Connection closed - check if intentional
                 if self.should_stop:
-                    logger.info(f"[{self._participant_name}] Kyutai connection closed (shutdown)")
+                    logger.info("Kyutai connection closed (shutdown)")
                     return
 
-                logger.warning(f"[{self._participant_name}] Kyutai connection closed unexpectedly, will retry...")
+                logger.warning("Kyutai connection closed unexpectedly, will retry...")
                 # Mark as reconnecting since we'll retry
                 self.reconnecting = True
 
             except asyncio.CancelledError:
-                logger.info(f"[{self._participant_name}] Kyutai connection cancelled")
+                logger.info("Kyutai connection cancelled")
                 return
             except Exception as e:
-                logger.error(f"[{self._participant_name}] Error connecting to Kyutai server (attempt {attempt}): {e}")
+                logger.error(f"Error connecting to Kyutai server (attempt {attempt})")
                 # Mark as reconnecting since we'll retry
                 self.reconnecting = True
 
@@ -310,17 +310,17 @@ class KyutaiStreamingTranscriber:
             if attempt <= len(exponential_delays):
                 # Use exponential backoff
                 delay = exponential_delays[attempt - 1]
-                logger.warning(f"[{self._participant_name}] Retrying in {delay}s (exponential backoff)...")
+                logger.warning(f"Retrying in {delay}s (exponential backoff)...")
             else:
                 # Use fixed delay
                 delay = fixed_delay
-                logger.warning(f"[{self._participant_name}] Retrying in {delay}s...")
+                logger.warning(f"Retrying in {delay}s...")
 
             # Check if delay would exceed max retry time
             if elapsed_time + delay > self.max_retry_time:
                 remaining_time = self.max_retry_time - elapsed_time
                 if remaining_time > 0:
-                    logger.info(f"[{self._participant_name}] Only {remaining_time:.1f}s remaining before timeout")
+                    logger.info(f"Only {remaining_time:.1f}s remaining before timeout")
                     await asyncio.sleep(remaining_time)
                 # Gave up - stop reconnecting
                 self.reconnecting = False
@@ -345,12 +345,12 @@ class KyutaiStreamingTranscriber:
                 await self._process_message(message)
         except websockets.exceptions.ConnectionClosed as e:
             if not self.should_stop:
-                logger.warning(f"[{self._participant_name}] Kyutai WebSocket connection closed unexpectedly: {e}")
+                logger.warning("Kyutai WebSocket connection closed unexpectedly")
             else:
-                logger.info(f"[{self._participant_name}] Kyutai WebSocket connection closed normally")
+                logger.info("Kyutai WebSocket connection closed normally")
         except Exception as e:
             if not self.should_stop:
-                logger.error(f"[{self._participant_name}] Error in receiver loop: {e}", exc_info=True)
+                logger.error("Error in receiver loop")
         finally:
             self.connected = False
 
@@ -388,7 +388,7 @@ class KyutaiStreamingTranscriber:
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            logger.error(f"[{self._participant_name}] Sender error: {e}", exc_info=True)
+            logger.error("Sender error")
 
     async def _process_message(self, message):
         """
@@ -408,7 +408,7 @@ class KyutaiStreamingTranscriber:
                 data = msgpack.unpackb(message, raw=False, strict_map_key=False)
             except (UnicodeDecodeError, ValueError) as decode_err:
                 # Handle encoding errors gracefully
-                logger.error(f"[{self._participant_name}] Kyutai: Failed to decode message: {decode_err}. Attempting recovery with error handling...")
+                logger.error("Kyutai: Failed to decode message. Attempting recovery with error handling...")
                 # Try again with raw=True, manually decode with error handling
                 try:
                     data = msgpack.unpackb(message, raw=True)
@@ -420,7 +420,7 @@ class KyutaiStreamingTranscriber:
                     # Convert byte keys to strings
                     data = {k.decode("utf-8") if isinstance(k, bytes) else k: v for k, v in data.items()}
                 except Exception as recovery_err:
-                    logger.error(f"[{self._participant_name}] Kyutai: Recovery failed: {recovery_err}. Skipping message.")
+                    logger.error("Kyutai message recovery failed")
                     return
 
             msg_type = data.get("type")
@@ -436,18 +436,10 @@ class KyutaiStreamingTranscriber:
                 # Log if we received problematic characters
                 if raw_text and not text:
                     self.invalid_text_count += 1
-                    logger.warning(f"[{self._participant_name}] Kyutai: Filtered out invalid text at {start_time:.2f}s (raw bytes: {raw_text.encode('utf-8', errors='replace')}) [{self.invalid_text_count} invalid texts so far]")
+                    logger.warning("Kyutai filtered invalid text (count=%s)", self.invalid_text_count)
                 elif raw_text != text:
                     self.invalid_text_count += 1
-                    logger.warning(f"[{self._participant_name}] Kyutai: Sanitized text from '{raw_text}' to '{text}' at {start_time:.2f}s [{self.invalid_text_count} invalid texts so far]")
-
-                # Debug logging only (verbose)
-                if self.debug_logging and text:
-                    wall_clock_now = time.time()
-                    audio_offset = None
-                    if self.audio_stream_anchor_time is not None:
-                        audio_offset = wall_clock_now - self.audio_stream_anchor_time
-                    logger.debug(f"[{self._participant_name}] Kyutai Word: '{text}' start={start_time:.4f}s offset={audio_offset:.4f}s transcript_len={len(self.current_transcript)}")
+                    logger.warning("Kyutai sanitized invalid text (count=%s)", self.invalid_text_count)
 
                 if text:
                     # Track valid word reception
@@ -457,7 +449,7 @@ class KyutaiStreamingTranscriber:
                     if self.current_transcript and self.current_utterance_last_word_stop_time is not None and start_time - self.current_utterance_last_word_stop_time > 1.0:
                         if self.debug_logging:
                             gap = start_time - self.current_utterance_last_word_stop_time
-                            logger.debug(f"[{self._participant_name}] Kyutai: {gap:.2f}s silence, emitting utterance")
+                            logger.debug(f"Kyutai: {gap:.2f}s silence, emitting utterance")
                         self._emit_current_utterance()
 
                     # Track first word's start_time for this utterance
@@ -486,7 +478,7 @@ class KyutaiStreamingTranscriber:
                     # Debug logging only
                     if self.debug_logging:
                         word_data = self.current_transcript[-1]
-                        logger.debug(f"[{self._participant_name}] Kyutai EndWord: '{word_data['text']}' [{word_data['timestamp'][0]:.2f}s - {word_data['timestamp'][1]:.2f}s]")
+                        logger.debug("Kyutai received end-of-word timestamp")
 
             elif msg_type == "Step":
                 # Step messages contain semantic VAD predictions
@@ -504,7 +496,7 @@ class KyutaiStreamingTranscriber:
 
             elif msg_type == "Marker":
                 # End of stream marker received
-                logger.info(f"[{self._participant_name}] Kyutai: End of stream marker received")
+                logger.info("Kyutai: End of stream marker received")
                 # Emit any remaining transcript
                 self._emit_current_utterance()
 
@@ -513,14 +505,14 @@ class KyutaiStreamingTranscriber:
                 # calculations
                 # All audio timestamps will be relative to this moment
                 self.audio_stream_anchor_time = time.time()
-                logger.info(f"🎯 [{self._participant_name}] Kyutai: Audio stream anchor set (Ready signal)")
+                logger.info("🎯 Kyutai: Audio stream anchor set (Ready signal)")
 
             else:
-                logger.warning(f"[{self._participant_name}] Unknown Kyutai message type: {msg_type}")
+                logger.warning("Unknown Kyutai message type")
 
         except Exception as e:
-            logger.error(f"[{self._participant_name}] Error processing Kyutai message: {e}")
-            logger.debug(f"Raw message: {message}")
+            logger.error("Error processing Kyutai message")
+            logger.debug("Received unrecognized Kyutai message")
 
     def send(self, audio_data):
         """
@@ -587,19 +579,19 @@ class KyutaiStreamingTranscriber:
                         self._loop.call_soon_threadsafe(self._send_queue.put_nowait, message)
                     except Exception as queue_error:
                         # Queue full or loop closed - connection likely dead
-                        logger.warning(f"[{self._participant_name}] Failed to queue audio, connection may be dead: {queue_error}")
+                        logger.warning("Failed to queue Kyutai audio")
                         self.connected = False
                         break
 
         except Exception as e:
-            logger.error(f"[{self._participant_name}] Error sending audio to Kyutai: {e}", exc_info=True)
+            logger.error("Error sending audio to Kyutai")
             # Mark as disconnected so it can be recreated
             self.connected = False
 
     async def _flush_buffer(self):
         """Flush remaining audio in buffer (may be smaller than FRAME_SIZE)."""
         if len(self._audio_buffer) > 0 and self._send_queue:
-            logger.debug(f"[{self._participant_name}] Flushing {len(self._audio_buffer)} buffered samples")
+            logger.debug(f"Flushing {len(self._audio_buffer)} buffered samples")
 
             # Send remaining samples (convert numpy array to list)
             message = msgpack.packb(
@@ -639,7 +631,7 @@ class KyutaiStreamingTranscriber:
             # - At least 3 words (catches short complete phrases)
             # - OR more than 1.5 seconds of speech
             if word_count >= 3 or utterance_duration > 1.5:
-                logger.info(f"Kyutai [{self._participant_name}]: Emitting utterance on semantic VAD pause ({word_count} words, {utterance_duration:.1f}s)")
+                logger.info(f"Kyutai: Emitting utterance on semantic VAD pause ({word_count} words, {utterance_duration:.1f}s)")
                 self._emit_current_utterance()
                 self.semantic_vad_detected_pause = False  # Reset flag
                 return
@@ -650,13 +642,13 @@ class KyutaiStreamingTranscriber:
             if self.last_word_received_time is not None:
                 time_since_last_word = current_time - self.last_word_received_time
                 if time_since_last_word > 0.5:
-                    logger.info(f"Kyutai [{self._participant_name}]: Emitting short utterance after pause+delay ({word_count} words, delay={time_since_last_word:.2f}s)")
+                    logger.info(f"Kyutai: Emitting short utterance after pause+delay ({word_count} words, delay={time_since_last_word:.2f}s)")
                     self._emit_current_utterance()
                     self.semantic_vad_detected_pause = False
                     return
 
             # Still very fresh - wait a bit longer
-            logger.debug(f"Kyutai [{self._participant_name}]: Delaying emission - very short utterance ({word_count} words, {utterance_duration:.1f}s)")
+            logger.debug(f"Kyutai: Delaying emission - very short utterance ({word_count} words, {utterance_duration:.1f}s)")
             # Keep flag set, will check again soon
             return
 
@@ -679,7 +671,7 @@ class KyutaiStreamingTranscriber:
             # Wait up to 1.5s for EndWord on single-word utterances
             if self.current_utterance_last_word_stop_time is None:
                 if silence_duration > 1.5:
-                    logger.info(f"Kyutai [{self._participant_name}]: Single-word utterance, no EndWord after {silence_duration:.2f}s - emitting anyway")
+                    logger.info(f"Kyutai: Single-word utterance, no EndWord after {silence_duration:.2f}s - emitting anyway")
                     self._emit_current_utterance()
             else:
                 # Have EndWord, can emit after minimum silence
@@ -726,13 +718,13 @@ class KyutaiStreamingTranscriber:
             else:
                 # Fallback if we don't have proper anchoring
                 if self.debug_logging:
-                    logger.warning(f"[{self._participant_name}] Kyutai: Missing timing anchors")
+                    logger.warning("Kyutai: Missing timing anchors")
                 timestamp_ms = int(time.time() * 1000)
                 duration_ms = 0
 
             # Always log emitted utterances (important for monitoring)
             logger.debug(
-                f"Kyutai [{self._participant_name}]: Emitting utterance [{duration_ms}ms, {len(self.current_transcript)} words]: {transcript_text[:100]}"  # Truncate long utterances
+                "Kyutai emitted utterance (duration_ms=%s, words=%s)", duration_ms, len(self.current_transcript)
             )
 
             # Call callback with duration and timestamp in metadata
@@ -748,7 +740,7 @@ class KyutaiStreamingTranscriber:
                 try:
                     self.save_utterance_callback(transcript_text, metadata)
                 except Exception as e:
-                    logger.error(f"Error in save_utterance_callback: {e}", exc_info=True)
+                    logger.error("Error in save_utterance_callback")
 
             # Ensure consumer thread is running (lazy init for Celery workers)
             _ensure_callback_consumer_started()
@@ -775,7 +767,7 @@ class KyutaiStreamingTranscriber:
             return  # Already finishing
 
         self.should_stop = True
-        logger.info(f"Finishing Kyutai transcriber [{self._participant_name}]")
+        logger.info("Finishing Kyutai transcriber")
 
         # Emit any remaining transcript before closing
         self._emit_current_utterance()
@@ -800,7 +792,7 @@ class KyutaiStreamingTranscriber:
                             # Close WebSocket immediately
                             await self._ws_connection.close()
                         except Exception as e:
-                            logger.error(f"[{self._participant_name}] Error closing WebSocket: {e}")
+                            logger.error("Error closing WebSocket")
 
                     # Schedule close but don't wait for it
                     asyncio.run_coroutine_threadsafe(flush_and_close(), self._loop)
@@ -810,9 +802,9 @@ class KyutaiStreamingTranscriber:
 
             # Don't wait for thread - let it finish in background
             # This releases the connection immediately for other speakers
-            logger.info(f"Released connection [{self._participant_name}] (background cleanup)")
+            logger.info("Released connection (background cleanup)")
 
         except Exception as e:
-            logger.error(f"Error finishing Kyutai transcriber [{self._participant_name}]: {e}")
+            logger.error("Error finishing Kyutai transcriber")
         finally:
             self.connected = False

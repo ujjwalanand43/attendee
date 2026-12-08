@@ -8,13 +8,19 @@ from deepgram import (
     LiveTranscriptionEvents,
 )
 
+from bots.transcription_privacy import DEEPGRAM_PRIVACY_OPTIONS, approved_deepgram_callback, transcription_policy
+
 logger = logging.getLogger(__name__)
 
 
 class DeepgramStreamingTranscriber:
-    def __init__(self, *, deepgram_api_key, interim_results, language, model, sample_rate, metadata, callback, redaction_settings=None, replace_settings=None, mip_opt_out=None):
-        # Configure the DeepgramClientOptions to enable KeepAlive for maintaining the WebSocket connection (only if necessary to your scenario)
-        config = DeepgramClientOptions(options={"keepalive": "true"})
+    def __init__(self, *, deepgram_api_key, interim_results, language, model, sample_rate, callback, redaction_settings=None, replace_settings=None):
+        if "deepgram" not in transcription_policy()["approved"]:
+            raise ValueError("Deepgram denied by deployment policy")
+        if not approved_deepgram_callback(callback):
+            raise ValueError("Deepgram callback denied by deployment policy")
+        # Disable the SDK logger, which can print query parameters and payloads.
+        config = DeepgramClientOptions(verbose=logging.CRITICAL + 1, options={"keepalive": "true"})
 
         self.last_send_time = time.time()
 
@@ -24,16 +30,8 @@ class DeepgramStreamingTranscriber:
         # Use the listen.live class to create the websocket connection
         self.dg_connection = self.deepgram.listen.websocket.v("1")
 
-        def on_message(self, result, **kwargs):
-            sentence = result.channel.alternatives[0].transcript
-            if len(sentence) == 0:
-                return
-            logger.info(f"Transcription: {sentence}")
-
-        self.dg_connection.on(LiveTranscriptionEvents.Transcript, on_message)
-
         def on_error(self, error, **kwargs):
-            logger.error(f"Error in Deepgram streaming transcription: {error}")
+            logger.warning("Deepgram streaming transcription failed")
 
         self.dg_connection.on(LiveTranscriptionEvents.Error, on_error)
 
@@ -44,14 +42,12 @@ class DeepgramStreamingTranscriber:
             encoding="linear16",
             sample_rate=sample_rate,
             interim_results=interim_results,
-            extra=metadata,
             callback=callback,
             redact=redaction_settings,
             replace=replace_settings,
         )
-        # TODO: pass mip_opt_out once LiveOptions supports it (SDK v5+)
-
-        self.dg_connection.start(options)
+        if not self.dg_connection.start(options, addons=DEEPGRAM_PRIVACY_OPTIONS.copy()):
+            raise RuntimeError("Deepgram stream could not start")
 
     def send(self, data):
         self.dg_connection.send(data)

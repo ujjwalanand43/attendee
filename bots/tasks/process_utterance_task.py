@@ -10,6 +10,7 @@ logger = logging.getLogger(__name__)
 
 from bots.models import Credentials, RecordingManager, TranscriptionFailureReasons, TranscriptionProviders, Utterance, WebhookTriggerTypes
 from bots.transcription_utils import get_transcription_via_assemblyai_from_mp3, get_transcription_via_deepgram_from_audio_data, is_retryable_failure
+from bots.transcription_privacy import provider_approved
 from bots.utils import pcm_to_mp3
 from bots.webhook_payloads import utterance_webhook_payload
 from bots.webhook_utils import trigger_webhook
@@ -47,6 +48,8 @@ def transform_diarized_json_to_schema(result):
 
 
 def get_transcription(utterance):
+    if not provider_approved(utterance.transcription_provider):
+        return None, {"reason": TranscriptionFailureReasons.INTERNAL_ERROR}
     try:
         # Regular transcription providers that support async transcription
         if utterance.transcription_provider == TranscriptionProviders.DEEPGRAM:
@@ -69,8 +72,8 @@ def get_transcription(utterance):
             raise Exception(f"Unknown or streaming-only transcription provider: {utterance.transcription_provider}")
 
         return transcription, failure_data
-    except Exception as e:
-        return None, {"reason": TranscriptionFailureReasons.INTERNAL_ERROR, "error": str(e)}
+    except Exception:
+        return None, {"reason": TranscriptionFailureReasons.INTERNAL_ERROR}
 
 
 @shared_task(
@@ -103,7 +106,7 @@ def process_utterance(self, utterance_id):
                 # Keep the audio blob around if it fails
                 utterance.failure_data = failure_data
                 utterance.save()
-                logger.info(f"Transcription failed for utterance {utterance_id}, failure data: {failure_data}")
+                logger.warning("Transcription failed (utterance_id=%s, reason=%s)", utterance_id, failure_data.get("reason"))
                 return
 
         # The direct audio_blob column on the utterance model is deprecated, but for backwards compatibility, we need to clear it if it exists
@@ -301,7 +304,7 @@ def get_transcription_via_openai(utterance):
         return None, {"reason": TranscriptionFailureReasons.CREDENTIALS_INVALID}
 
     if response.status_code != 200:
-        logger.error(f"OpenAI transcription failed with status code {response.status_code}: {response.text}")
+        logger.error("OpenAI transcription failed (status=%s)", response.status_code)
         return None, {"reason": TranscriptionFailureReasons.TRANSCRIPTION_REQUEST_FAILED, "status_code": response.status_code, "response_text": response.text}
 
     result = response.json()
@@ -375,7 +378,7 @@ def get_transcription_via_sarvam(utterance):
             return None, {"reason": TranscriptionFailureReasons.RATE_LIMIT_EXCEEDED, "status_code": response.status_code}
 
         if response.status_code != 200:
-            logger.error(f"Sarvam transcription failed with status code {response.status_code}: {response.text}")
+            logger.error("Sarvam transcription failed (status=%s)", response.status_code)
             return None, {"reason": TranscriptionFailureReasons.TRANSCRIPTION_REQUEST_FAILED, "status_code": response.status_code, "response_text": response.text}
 
         result = response.json()
@@ -390,14 +393,14 @@ def get_transcription_via_sarvam(utterance):
         return transcription, None
 
     except requests.exceptions.RequestException as e:
-        logger.error(f"Sarvam transcription request failed: {str(e)}")
+        logger.error("Sarvam transcription request failed")
         return None, {"reason": TranscriptionFailureReasons.TRANSCRIPTION_REQUEST_FAILED, "error": str(e)}
     except json.JSONDecodeError as e:
-        logger.error(f"Sarvam transcription response parsing failed: {str(e)}")
+        logger.error("Sarvam transcription response parsing failed")
         return None, {"reason": TranscriptionFailureReasons.TRANSCRIPTION_REQUEST_FAILED, "error": f"Invalid JSON response: {str(e)}"}
     except Exception as e:
-        logger.error(f"Sarvam transcription unexpected error: {str(e)}")
-        return None, {"reason": TranscriptionFailureReasons.INTERNAL_ERROR, "error": str(e)}
+        logger.error("Sarvam transcription unexpected error")
+        return None, {"reason": TranscriptionFailureReasons.INTERNAL_ERROR}
 
 
 def get_transcription_via_elevenlabs(utterance):
@@ -447,7 +450,7 @@ def get_transcription_via_elevenlabs(utterance):
             return None, {"reason": TranscriptionFailureReasons.RATE_LIMIT_EXCEEDED, "status_code": response.status_code}
 
         if response.status_code != 200:
-            logger.error(f"ElevenLabs transcription failed with status code {response.status_code}: {response.text}")
+            logger.error("ElevenLabs transcription failed (status=%s)", response.status_code)
             return None, {"reason": TranscriptionFailureReasons.TRANSCRIPTION_REQUEST_FAILED, "status_code": response.status_code, "response_text": response.text}
 
         result = response.json()
@@ -467,14 +470,14 @@ def get_transcription_via_elevenlabs(utterance):
         return transcription, None
 
     except requests.exceptions.RequestException as e:
-        logger.error(f"ElevenLabs transcription request failed: {str(e)}")
+        logger.error("ElevenLabs transcription request failed")
         return None, {"reason": TranscriptionFailureReasons.TRANSCRIPTION_REQUEST_FAILED, "error": str(e)}
     except json.JSONDecodeError as e:
-        logger.error(f"ElevenLabs transcription response parsing failed: {str(e)}")
+        logger.error("ElevenLabs transcription response parsing failed")
         return None, {"reason": TranscriptionFailureReasons.TRANSCRIPTION_REQUEST_FAILED, "error": f"Invalid JSON response: {str(e)}"}
     except Exception as e:
-        logger.error(f"ElevenLabs transcription unexpected error: {str(e)}")
-        return None, {"reason": TranscriptionFailureReasons.INTERNAL_ERROR, "error": str(e)}
+        logger.error("ElevenLabs transcription unexpected error")
+        return None, {"reason": TranscriptionFailureReasons.INTERNAL_ERROR}
 
 
 def _request_custom_async_transcription(utterance, headers, data):
@@ -488,7 +491,7 @@ def _request_custom_async_transcription(utterance, headers, data):
     timeout = int(os.getenv("CUSTOM_ASYNC_TRANSCRIPTION_TIMEOUT", "120"))
 
     try:
-        logger.info(f"Sending audio to custom async service at {base_url}")
+        logger.info("Sending audio to configured custom async service")
         response = requests.post(base_url, files=files, data=data or None, headers=headers or None, timeout=timeout)
 
         if response.status_code == 401:
@@ -498,7 +501,7 @@ def _request_custom_async_transcription(utterance, headers, data):
             return None, {"reason": TranscriptionFailureReasons.RATE_LIMIT_EXCEEDED, "status_code": response.status_code}
 
         if response.status_code != 200:
-            logger.error(f"Custom async transcription failed with status code {response.status_code}: {response.text}")
+            logger.error("Custom async transcription failed (status=%s)", response.status_code)
             return None, {"reason": TranscriptionFailureReasons.TRANSCRIPTION_REQUEST_FAILED, "status_code": response.status_code, "response_text": response.text}
 
         result_data = response.json()
@@ -533,10 +536,10 @@ def _request_custom_async_transcription(utterance, headers, data):
         logger.error(f"Custom async transcription request timed out after {timeout} seconds")
         return None, {"reason": TranscriptionFailureReasons.TIMED_OUT, "timeout": timeout}
     except requests.exceptions.RequestException as e:
-        logger.error(f"Custom async transcription request failed: {str(e)}")
+        logger.error("Custom async transcription request failed")
         return None, {"reason": TranscriptionFailureReasons.TRANSCRIPTION_REQUEST_FAILED, "error": str(e)}
     except (json.JSONDecodeError, ValueError) as e:
-        logger.error(f"Custom async transcription response parsing failed: {str(e)}")
+        logger.error("Custom async transcription response parsing failed")
         return None, {"reason": TranscriptionFailureReasons.TRANSCRIPTION_REQUEST_FAILED, "error": f"Invalid JSON response: {str(e)}"}
 
 

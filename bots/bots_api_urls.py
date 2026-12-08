@@ -3,6 +3,7 @@ from django.urls import path
 from . import bots_api_views
 
 urlpatterns = [
+    path("transcription-privacy", bots_api_views.TranscriptionPrivacyView.as_view(), name="transcription-privacy"),
     path("bots", bots_api_views.BotListCreateView.as_view(), name="bot-list-create"),
     path(
         "bots/<str:object_id>",

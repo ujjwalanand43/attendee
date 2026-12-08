@@ -8,6 +8,7 @@ from bots.models import (
     Credentials,
     TranscriptionProviders,
 )
+from bots.transcription_privacy import provider_approved, transcription_policy
 from bots.transcription_providers.deepgram.deepgram_streaming_transcriber import (  # noqa: E501
     DeepgramStreamingTranscriber,
 )
@@ -107,13 +108,16 @@ class PerParticipantStreamingAudioInputManager:
         api_key = kyutai_credentials.get("api_key", None) or "public_token"
 
         # Use server_url from transcription settings if available, otherwise use the one from project credentials
-        server_url = self.bot.transcription_settings.kyutai_server_url() or kyutai_credentials.get("server_url", "ws://127.0.0.1:8012/api/asr-streaming")
+        server_url = kyutai_credentials.get("server_url", "ws://127.0.0.1:8012/api/asr-streaming")
+        if transcription_policy()["mode"] == "saas":
+            server_url = self.bot.transcription_settings.kyutai_server_url() or server_url
 
         return server_url, api_key
 
     def create_streaming_transcriber(self, speaker_id, metadata):
+        if not provider_approved(self.transcription_provider):
+            raise ValueError("Streaming transcription provider denied by deployment policy")
         if self.transcription_provider == TranscriptionProviders.DEEPGRAM:
-            metadata_list = [f"{key}:{value}" for key, value in metadata.items()] if metadata else None
             return DeepgramStreamingTranscriber(
                 deepgram_api_key=self.deepgram_api_key,
                 interim_results=True,
@@ -121,10 +125,8 @@ class PerParticipantStreamingAudioInputManager:
                 sample_rate=self.sample_rate,
                 model=self.bot.transcription_settings.deepgram_model(),
                 callback=self.bot.transcription_settings.deepgram_callback(),
-                metadata=metadata_list,
                 redaction_settings=self.bot.transcription_settings.deepgram_redaction_settings(),
                 replace_settings=self.bot.transcription_settings.deepgram_replace_settings(),
-                mip_opt_out=self.bot.transcription_settings.deepgram_mip_opt_out(),
             )
         elif self.transcription_provider == TranscriptionProviders.KYUTAI:
 
